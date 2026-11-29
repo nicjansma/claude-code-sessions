@@ -225,6 +225,25 @@ Once enabled, toggle between Keyword and AI modes in the search bar.
 | Variable | Required | Description |
 |----------|----------|-------------|
 | `ANTHROPIC_API_KEY` | No | Enables the AI chat feature. Get a key at [console.anthropic.com](https://console.anthropic.com/settings/keys) |
+| `CLAUDE_MACHINES_DIR` | No | Multi-machine mode. Each subfolder is one machine, read from `<dir>/<machine>/projects/*/*.jsonl` or `<dir>/<machine>/*/*.jsonl` (see below). When set, `~/.claude/projects` is not read. |
+
+### Multiple machines
+
+If several computers sync their Claude Code transcripts to one shared folder, point `CLAUDE_MACHINES_DIR` at the parent:
+
+```
+/claude/
+  laptop/projects/-Users-me-code-foo/<session>.jsonl    # synced ~/.claude
+  desktop/-home-me-code-bar/<session>.jsonl             # synced ~/.claude/projects
+```
+
+Each machine folder can use either layout. A folder that contains a `projects/` subfolder is read from there.
+
+```bash
+CLAUDE_MACHINES_DIR=/claude npm start
+```
+
+Subfolder names become machine names. Once there are two or more machines, a selector appears at the top of the sidebar to switch between **All machines** and a single machine. The choice is remembered in the browser and applies to the session list, search, stats, analytics, recovery, and the AI chat. Projects with the same working-directory path on different machines are merged into one project. New machine folders are picked up automatically by the watcher and periodic reconcile.
 
 ### CLI Commands
 

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getLivenessSince, getSessionsByIds } from "@/lib/db/queries";
 import { ensureFreshLiveness } from "@/lib/liveness/poller";
 import type { SessionRow } from "@/lib/types";
+import { machineParam } from "@/lib/machine-param";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -20,7 +21,8 @@ interface Cluster {
   sessions: SessionRow[];
 }
 
-export async function GET(): Promise<Response> {
+export async function GET(req: Request): Promise<Response> {
+  const machine = machineParam(req);
   // Refresh liveness on demand (TTL-cached + single-flighted) before reading.
   // This is the only place the `claude`/`lsof` scan is triggered now.
   await ensureFreshLiveness();
@@ -59,7 +61,10 @@ export async function GET(): Promise<Response> {
   // Batch-hydrate all referenced sessions in one query.
   const allIds = Array.from(new Set([...aliveIds, ...clusterRows.flatMap((c) => c.ids)]));
   const sessionsById = new Map<string, SessionRow>();
-  for (const s of getSessionsByIds(allIds)) sessionsById.set(s.id, s);
+  for (const s of getSessionsByIds(allIds)) {
+    if (machine && s.machine !== machine) continue;
+    sessionsById.set(s.id, s);
+  }
 
   const alive = aliveIds
     .map((id) => sessionsById.get(id))

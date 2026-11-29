@@ -12,6 +12,7 @@ import { displayNameForPath } from "@/lib/indexer/encode-path";
 interface SessionDbRow {
   id: string;
   project_id: number;
+  machine: string;
   file_path: string;
   cwd: string | null;
   git_branch: string | null;
@@ -53,6 +54,7 @@ function rowToSession(row: SessionDbRow): SessionRow {
     projectId: row.project_id,
     projectName: row.project_name,
     projectPath: row.project_path,
+    machine: row.machine,
     cwd: row.cwd,
     gitBranch: row.git_branch,
     firstTs: row.first_ts,
@@ -79,7 +81,7 @@ function rowToSession(row: SessionDbRow): SessionRow {
 }
 
 const SESSION_COLUMNS = `
-  s.id, s.project_id, s.file_path, s.cwd, s.git_branch,
+  s.id, s.project_id, s.machine, s.file_path, s.cwd, s.git_branch,
   s.first_ts, s.last_ts, s.message_count, s.user_message_count,
   s.models, s.primary_model,
   s.input_tokens, s.output_tokens, s.cache_create_tokens, s.cache_read_tokens,
@@ -87,6 +89,15 @@ const SESSION_COLUMNS = `
   s.first_user_prompt, s.last_user_prompt, s.gist, s.has_subagents,
   p.display_name AS project_name, p.decoded_path AS project_path
 `;
+
+/**
+ * SQL fragment restricting rows to one machine. Always paired with a
+ * `machine` bind param (null = all machines) so statements keep one shape.
+ */
+function machineSql(alias?: string): string {
+  const col = alias ? `${alias}.machine` : "machine";
+  return `(@machine IS NULL OR ${col} = @machine)`;
+}
 
 // ---------- Project upsert ----------
 
@@ -112,7 +123,7 @@ export function upsertProject(
 
 const UPSERT_SESSION_SQL = `
   INSERT INTO sessions (
-    id, project_id, file_path, cwd, git_branch, version,
+    id, project_id, machine, file_path, cwd, git_branch, version,
     first_ts, last_ts, message_count, user_message_count,
     models, primary_model,
     input_tokens, output_tokens, cache_create_tokens, cache_read_tokens,
@@ -121,7 +132,7 @@ const UPSERT_SESSION_SQL = `
     has_subagents,
     updated_at
   ) VALUES (
-    @id, @project_id, @file_path, @cwd, @git_branch, @version,
+    @id, @project_id, @machine, @file_path, @cwd, @git_branch, @version,
     @first_ts, @last_ts, @message_count, @user_message_count,
     @models, @primary_model,
     @input_tokens, @output_tokens, @cache_create_tokens, @cache_read_tokens,
@@ -132,6 +143,7 @@ const UPSERT_SESSION_SQL = `
   )
   ON CONFLICT(id) DO UPDATE SET
     project_id = excluded.project_id,
+    machine = excluded.machine,
     file_path = excluded.file_path,
     cwd = excluded.cwd,
     git_branch = excluded.git_branch,
@@ -154,6 +166,7 @@ const UPSERT_SESSION_SQL = `
     gist = excluded.gist,
     duration_ms = excluded.duration_ms,
     has_subagents = excluded.has_subagents,
+    deleted_at = NULL,
     updated_at = excluded.updated_at
 `;
 
@@ -172,10 +185,12 @@ export function upsertSession(
   db: Database.Database,
   agg: SessionAggregate,
   projectId: number,
+  machine: string,
 ): void {
   db.prepare(UPSERT_SESSION_SQL).run({
     id: agg.sessionId,
     project_id: projectId,
+    machine,
     file_path: agg.filePath,
     cwd: agg.cwd,
     git_branch: agg.gitBranch,
@@ -229,10 +244,63 @@ export function refreshProjectStats(db: Database.Database, projectId: number): v
   ).run({ pid: projectId });
 }
 
+// ---------- Prune sessions whose JSONL is gone ----------
+
+/**
+ * Soft-delete sessions (and drop index_state rows) whose file path is not in
+ * `present`. Used after a full backfill to clear out deleted files and paths
+ * left over from a previous source configuration.
+ */
+export function pruneMissingFiles(db: Database.Database, present: Set<string>): number {
+  const live = db
+    .prepare<[], { file_path: string; project_id: number }>(
+      "SELECT file_path, project_id FROM sessions WHERE deleted_at IS NULL",
+    )
+    .all()
+    .filter((r) => !present.has(r.file_path));
+  const stale = db
+    .prepare<[], { file_path: string }>("SELECT file_path FROM index_state")
+    .all()
+    .filter((r) => !present.has(r.file_path));
+  if (live.length === 0 && stale.length === 0) return 0;
+
+  const markDeleted = db.prepare<[string]>(
+    "UPDATE sessions SET deleted_at = strftime('%s','now') * 1000 WHERE file_path = ?",
+  );
+  const dropState = db.prepare<[string]>("DELETE FROM index_state WHERE file_path = ?");
+  db.transaction(() => {
+    for (const r of live) markDeleted.run(r.file_path);
+    for (const r of stale) dropState.run(r.file_path);
+    for (const pid of new Set(live.map((r) => r.project_id))) refreshProjectStats(db, pid);
+  })();
+  return live.length;
+}
+
+// ---------- Machines ----------
+
+export interface MachineCountRow {
+  machine: string;
+  sessionCount: number;
+  lastActiveAt: number | null;
+}
+
+export function listMachineCounts(): MachineCountRow[] {
+  return getDb()
+    .prepare<[], { machine: string; n: number; last_ts: number | null }>(
+      `SELECT machine, COUNT(*) AS n, MAX(last_ts) AS last_ts
+       FROM sessions WHERE deleted_at IS NULL
+       GROUP BY machine ORDER BY machine`,
+    )
+    .all()
+    .map((r) => ({ machine: r.machine, sessionCount: r.n, lastActiveAt: r.last_ts }));
+}
+
 // ---------- List + filter sessions ----------
 
 export interface ListSessionOpts {
   projectId?: number;
+  /** Restrict to one machine; omit/null for all machines. */
+  machine?: string | null;
   dateFrom?: number;
   dateTo?: number;
   model?: string;
@@ -246,6 +314,10 @@ export function listSessions(opts: ListSessionOpts = {}): SessionRow[] {
   const db = getDb();
   const clauses: string[] = ["s.deleted_at IS NULL"];
   const params: Record<string, unknown> = {};
+  if (opts.machine) {
+    clauses.push("s.machine = @machine");
+    params.machine = opts.machine;
+  }
   if (opts.projectId != null) {
     clauses.push("s.project_id = @projectId");
     params.projectId = opts.projectId;
@@ -297,11 +369,16 @@ export function getSession(id: string): SessionRow | null {
 
 // ---------- Projects ----------
 
-export function listProjects(): ProjectRow[] {
+/**
+ * Projects with session counts. Projects are shared across machines (keyed by
+ * encoded cwd), so counts are computed from sessions to honor the machine
+ * filter. With a machine filter, projects with no sessions there are omitted.
+ */
+export function listProjects(machine: string | null = null): ProjectRow[] {
   const db = getDb();
   const rows = db
     .prepare<
-      [],
+      { machine: string | null },
       {
         id: number;
         encoded_path: string;
@@ -311,10 +388,16 @@ export function listProjects(): ProjectRow[] {
         last_active_at: number | null;
       }
     >(
-      `SELECT id, encoded_path, decoded_path, display_name, session_count, last_active_at
-       FROM projects ORDER BY last_active_at DESC NULLS LAST`,
+      `SELECT p.id, p.encoded_path, p.decoded_path, p.display_name,
+              COUNT(s.id) AS session_count, MAX(s.last_ts) AS last_active_at
+       FROM projects p
+       LEFT JOIN sessions s
+         ON s.project_id = p.id AND s.deleted_at IS NULL AND ${machineSql("s")}
+       GROUP BY p.id
+       HAVING @machine IS NULL OR COUNT(s.id) > 0
+       ORDER BY last_active_at DESC NULLS LAST`,
     )
-    .all();
+    .all({ machine });
   return rows.map((r) => ({
     id: r.id,
     encodedPath: r.encoded_path,
@@ -327,11 +410,12 @@ export function listProjects(): ProjectRow[] {
 
 // ---------- Stats ----------
 
-export function getAppStats(): AppStats {
+export function getAppStats(machine: string | null = null): AppStats {
   const db = getDb();
+  const m = { machine };
   const totals = db
     .prepare<
-      [],
+      { machine: string | null },
       {
         total_sessions: number;
         total_input: number;
@@ -348,9 +432,9 @@ export function getAppStats(): AppStats {
          COALESCE(SUM(cache_read_tokens),0) AS total_cache_read,
          COALESCE(SUM(cache_create_tokens),0) AS total_cache_create,
          MIN(first_ts) AS earliest_ts
-       FROM sessions WHERE deleted_at IS NULL`,
+       FROM sessions WHERE deleted_at IS NULL AND ${machineSql()}`,
     )
-    .get() ?? {
+    .get(m) ?? {
     total_sessions: 0,
     total_input: 0,
     total_output: 0,
@@ -360,40 +444,47 @@ export function getAppStats(): AppStats {
   };
 
   const projectCount = db
-    .prepare<[], { n: number }>("SELECT COUNT(*) AS n FROM projects")
-    .get()?.n ?? 0;
+    .prepare<{ machine: string | null }, { n: number }>(
+      machine
+        ? `SELECT COUNT(DISTINCT project_id) AS n FROM sessions
+           WHERE deleted_at IS NULL AND machine = @machine`
+        : "SELECT COUNT(*) AS n FROM projects WHERE @machine IS NULL",
+    )
+    .get(m)?.n ?? 0;
 
   const cutoff = Date.now() - 24 * 60 * 60 * 1000;
   const active24 = db
-    .prepare<{ cutoff: number }, { n: number }>(
-      "SELECT COUNT(*) AS n FROM sessions WHERE last_ts >= @cutoff AND deleted_at IS NULL",
+    .prepare<{ cutoff: number; machine: string | null }, { n: number }>(
+      `SELECT COUNT(*) AS n FROM sessions
+       WHERE last_ts >= @cutoff AND deleted_at IS NULL AND ${machineSql()}`,
     )
-    .get({ cutoff })?.n ?? 0;
+    .get({ cutoff, machine })?.n ?? 0;
 
   const mostActive = db
     .prepare<
-      [],
+      { machine: string | null },
       { display_name: string; n: number }
     >(
       `SELECT p.display_name, COUNT(*) AS n
        FROM sessions s JOIN projects p ON p.id = s.project_id
-       WHERE s.deleted_at IS NULL
+       WHERE s.deleted_at IS NULL AND ${machineSql("s")}
        GROUP BY p.id
        ORDER BY n DESC LIMIT 1`,
     )
-    .get();
+    .get(m);
 
   // Approximate avg context % — pick the last usage of each session relative to opus default
   const avgRow = db
-    .prepare<[], { avg_used: number | null }>(
+    .prepare<{ machine: string | null }, { avg_used: number | null }>(
       `SELECT AVG(
          COALESCE(last_input_tokens,0) +
          COALESCE(last_cache_create_tokens,0) +
          COALESCE(last_cache_read_tokens,0)
        ) AS avg_used
-       FROM sessions WHERE deleted_at IS NULL AND last_input_tokens IS NOT NULL`,
+       FROM sessions
+       WHERE deleted_at IS NULL AND last_input_tokens IS NOT NULL AND ${machineSql()}`,
     )
-    .get();
+    .get(m);
   const avgContextPct =
     avgRow?.avg_used != null ? Math.min(100, (avgRow.avg_used / 200_000) * 100) : null;
 
@@ -413,7 +504,9 @@ export function getAppStats(): AppStats {
 
 // ---------- Token usage by time period ----------
 
-export function getTokenUsageByPeriod(): import("@/lib/types").TokenPeriodStats[] {
+export function getTokenUsageByPeriod(
+  machine: string | null = null,
+): import("@/lib/types").TokenPeriodStats[] {
   const db = getDb();
   const now = Date.now();
   const startOfToday = new Date();
@@ -440,7 +533,7 @@ export function getTokenUsageByPeriod(): import("@/lib/types").TokenPeriodStats[
   ];
 
   const stmt = db.prepare<
-    { from_ts: number; to_ts: number },
+    { from_ts: number; to_ts: number; machine: string | null },
     {
       input_tokens: number;
       output_tokens: number;
@@ -456,12 +549,12 @@ export function getTokenUsageByPeriod(): import("@/lib/types").TokenPeriodStats[
        COALESCE(SUM(cache_create_tokens), 0) AS cache_create_tokens,
        COUNT(*) AS session_count
      FROM sessions
-     WHERE deleted_at IS NULL
+     WHERE deleted_at IS NULL AND ${machineSql()}
        AND last_ts >= @from_ts AND last_ts < @to_ts`,
   );
 
   return periods.map((p) => {
-    const row = stmt.get({ from_ts: p.from, to_ts: p.to }) ?? {
+    const row = stmt.get({ from_ts: p.from, to_ts: p.to, machine }) ?? {
       input_tokens: 0,
       output_tokens: 0,
       cache_read_tokens: 0,
@@ -481,7 +574,11 @@ export function getTokenUsageByPeriod(): import("@/lib/types").TokenPeriodStats[
 
 // ---------- Keyword search (FTS5) ----------
 
-export function keywordSearch(query: string, limit = 50): SessionRow[] {
+export function keywordSearch(
+  query: string,
+  limit = 50,
+  machine: string | null = null,
+): SessionRow[] {
   const db = getDb();
   const cleaned = sanitizeFtsQuery(query);
   if (!cleaned) return [];
@@ -506,14 +603,17 @@ export function keywordSearch(query: string, limit = 50): SessionRow[] {
     FROM hits h
     JOIN sessions s ON s.id = h.session_id
     JOIN projects p ON p.id = s.project_id
-    WHERE s.deleted_at IS NULL
+    WHERE s.deleted_at IS NULL AND ${machineSql("s")}
     GROUP BY s.id
     ORDER BY rank
     LIMIT @limit
   `;
   const rows = db
-    .prepare<{ q: string; limit: number }, SessionDbRow & { rank: number }>(sql)
-    .all({ q: cleaned, limit });
+    .prepare<
+      { q: string; limit: number; machine: string | null },
+      SessionDbRow & { rank: number }
+    >(sql)
+    .all({ q: cleaned, limit, machine });
   return rows.map(rowToSession);
 }
 
@@ -536,8 +636,15 @@ function sanitizeFtsQuery(query: string): string {
 
 // ---------- Semantic search (sqlite-vec) ----------
 
-export function semanticSearch(embedding: Float32Array, limit = 50): SessionRow[] {
+export function semanticSearch(
+  embedding: Float32Array,
+  limit = 50,
+  machine: string | null = null,
+): SessionRow[] {
   const db = getDb();
+  // KNN runs before the machine filter, so over-fetch neighbours when
+  // filtering to keep roughly `limit` results.
+  const k = machine ? Math.min(1000, limit * 5) : limit;
   try {
     const sql = `
       SELECT ${SESSION_COLUMNS}, v.distance
@@ -545,13 +652,16 @@ export function semanticSearch(embedding: Float32Array, limit = 50): SessionRow[
       JOIN sessions s ON s.id = v.session_id
       JOIN projects p ON p.id = s.project_id
       WHERE v.embedding MATCH ? AND k = ?
-        AND s.deleted_at IS NULL
+        AND s.deleted_at IS NULL AND (? IS NULL OR s.machine = ?)
       ORDER BY v.distance
       LIMIT ?
     `;
     const rows = db
-      .prepare<[Buffer, number, number], SessionDbRow & { distance: number }>(sql)
-      .all(Buffer.from(embedding.buffer), limit, limit);
+      .prepare<
+        [Buffer, number, string | null, string | null, number],
+        SessionDbRow & { distance: number }
+      >(sql)
+      .all(Buffer.from(embedding.buffer), k, machine, machine, limit);
     return rows.map(rowToSession);
   } catch (err) {
     console.warn("[semanticSearch] failed, vec table may be unavailable:", err);
@@ -646,11 +756,16 @@ function estimateCostFromTokens(input: number, output: number, cacheRead: number
   );
 }
 
-export function getAnalytics(): import("@/lib/types").AnalyticsData {
+export function getAnalytics(
+  machine: string | null = null,
+): import("@/lib/types").AnalyticsData {
   const db = getDb();
+  const m = { machine };
+  const ms = machineSql();
+  const mss = machineSql("s");
 
   // --- Overview ---
-  const totals = db.prepare<[], {
+  const totals = db.prepare<{ machine: string | null }, {
     total_sessions: number;
     total_input: number;
     total_output: number;
@@ -677,27 +792,27 @@ export function getAnalytics(): import("@/lib/types").AnalyticsData {
       0 AS median_duration,
       AVG(message_count) AS avg_messages,
       AVG(user_message_count) AS avg_user_messages
-    FROM sessions WHERE deleted_at IS NULL
-  `).get()!;
+    FROM sessions WHERE deleted_at IS NULL AND ${ms}
+  `).get(m)!;
 
   // Median duration (separate query)
-  const medianRow = db.prepare<[], { median: number | null }>(`
+  const medianRow = db.prepare<{ machine: string | null }, { median: number | null }>(`
     SELECT duration_ms AS median FROM sessions
-    WHERE deleted_at IS NULL AND duration_ms > 0
+    WHERE deleted_at IS NULL AND duration_ms > 0 AND ${ms}
     ORDER BY duration_ms
     LIMIT 1 OFFSET (
-      SELECT COUNT(*) / 2 FROM sessions WHERE deleted_at IS NULL AND duration_ms > 0
+      SELECT COUNT(*) / 2 FROM sessions WHERE deleted_at IS NULL AND duration_ms > 0 AND ${ms}
     )
-  `).get();
+  `).get(m);
 
   const totalTokens = totals.total_input + totals.total_output + totals.total_cache_read;
   const totalCost = estimateCostFromTokens(totals.total_input, totals.total_output, totals.total_cache_read, totals.total_cache_create);
 
   // Active days (distinct dates with sessions)
-  const activeDaysRow = db.prepare<[], { days: number }>(`
+  const activeDaysRow = db.prepare<{ machine: string | null }, { days: number }>(`
     SELECT COUNT(DISTINCT date(first_ts / 1000, 'unixepoch', 'localtime')) AS days
-    FROM sessions WHERE deleted_at IS NULL AND first_ts IS NOT NULL
-  `).get();
+    FROM sessions WHERE deleted_at IS NULL AND first_ts IS NOT NULL AND ${ms}
+  `).get(m);
   const activeDays = activeDaysRow?.days ?? 1;
 
   const avgDailyTokens = activeDays > 0 ? totalTokens / activeDays : 0;
@@ -705,30 +820,30 @@ export function getAnalytics(): import("@/lib/types").AnalyticsData {
   const avgDailySessions = activeDays > 0 ? totals.total_sessions / activeDays : 0;
 
   // --- Token periods (reuse existing) ---
-  const tokenPeriods = getTokenUsageByPeriod();
+  const tokenPeriods = getTokenUsageByPeriod(machine);
 
   // --- Longest session ---
-  const longestRow = db.prepare<[], { id: string; duration_ms: number; gist: string | null; project_name: string }>(`
+  const longestRow = db.prepare<{ machine: string | null }, { id: string; duration_ms: number; gist: string | null; project_name: string }>(`
     SELECT s.id, s.duration_ms, s.gist, p.display_name AS project_name
     FROM sessions s JOIN projects p ON p.id = s.project_id
-    WHERE s.deleted_at IS NULL AND s.duration_ms IS NOT NULL
+    WHERE s.deleted_at IS NULL AND s.duration_ms IS NOT NULL AND ${mss}
     ORDER BY s.duration_ms DESC LIMIT 1
-  `).get();
+  `).get(m);
 
   // --- Avg tokens per session ---
   const avgTokensPerSession = totals.total_sessions > 0
     ? totalTokens / totals.total_sessions : 0;
 
   // --- Activity patterns ---
-  const dayOfWeekRows = db.prepare<[], { dow: number; sessions: number; tokens: number }>(`
+  const dayOfWeekRows = db.prepare<{ machine: string | null }, { dow: number; sessions: number; tokens: number }>(`
     SELECT
       CAST(strftime('%w', first_ts / 1000, 'unixepoch', 'localtime') AS INTEGER) AS dow,
       COUNT(*) AS sessions,
       COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens), 0) AS tokens
     FROM sessions
-    WHERE deleted_at IS NULL AND first_ts IS NOT NULL
+    WHERE deleted_at IS NULL AND first_ts IS NOT NULL AND ${ms}
     GROUP BY dow ORDER BY dow
-  `).all();
+  `).all(m);
 
   const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
   const byDayOfWeek = dayNames.map((day, i) => {
@@ -736,15 +851,15 @@ export function getAnalytics(): import("@/lib/types").AnalyticsData {
     return { day, sessions: row?.sessions ?? 0, tokens: row?.tokens ?? 0 };
   });
 
-  const hourOfDayRows = db.prepare<[], { hour: number; sessions: number; tokens: number }>(`
+  const hourOfDayRows = db.prepare<{ machine: string | null }, { hour: number; sessions: number; tokens: number }>(`
     SELECT
       CAST(strftime('%H', first_ts / 1000, 'unixepoch', 'localtime') AS INTEGER) AS hour,
       COUNT(*) AS sessions,
       COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens), 0) AS tokens
     FROM sessions
-    WHERE deleted_at IS NULL AND first_ts IS NOT NULL
+    WHERE deleted_at IS NULL AND first_ts IS NOT NULL AND ${ms}
     GROUP BY hour ORDER BY hour
-  `).all();
+  `).all(m);
 
   const byHourOfDay = Array.from({ length: 24 }, (_, i) => {
     const row = hourOfDayRows.find((r) => r.hour === i);
@@ -752,7 +867,7 @@ export function getAnalytics(): import("@/lib/types").AnalyticsData {
   });
 
   // --- Model distribution ---
-  const modelRows = db.prepare<[], {
+  const modelRows = db.prepare<{ machine: string | null }, {
     model: string; sessions: number;
     total_input: number; total_output: number;
     total_cache_read: number; total_cache_create: number;
@@ -763,9 +878,9 @@ export function getAnalytics(): import("@/lib/types").AnalyticsData {
       COALESCE(SUM(cache_read_tokens), 0) AS total_cache_read,
       COALESCE(SUM(cache_create_tokens), 0) AS total_cache_create
     FROM sessions
-    WHERE deleted_at IS NULL AND primary_model IS NOT NULL
+    WHERE deleted_at IS NULL AND primary_model IS NOT NULL AND ${ms}
     GROUP BY primary_model ORDER BY sessions DESC
-  `).all();
+  `).all(m);
 
   const modelDistribution = modelRows.map((r) => ({
     model: r.model,
@@ -775,7 +890,7 @@ export function getAnalytics(): import("@/lib/types").AnalyticsData {
   }));
 
   // --- Project leaderboard ---
-  const projectRows = db.prepare<[], {
+  const projectRows = db.prepare<{ machine: string | null }, {
     name: string; sessions: number;
     total_input: number; total_output: number;
     total_cache_read: number; total_cache_create: number;
@@ -788,10 +903,10 @@ export function getAnalytics(): import("@/lib/types").AnalyticsData {
       COALESCE(SUM(s.cache_create_tokens), 0) AS total_cache_create,
       AVG(CASE WHEN s.duration_ms > 0 THEN s.duration_ms END) AS avg_duration
     FROM sessions s JOIN projects p ON p.id = s.project_id
-    WHERE s.deleted_at IS NULL
+    WHERE s.deleted_at IS NULL AND ${mss}
     GROUP BY p.id ORDER BY sessions DESC
     LIMIT 15
-  `).all();
+  `).all(m);
 
   const projectLeaderboard = projectRows.map((r) => ({
     name: r.name,

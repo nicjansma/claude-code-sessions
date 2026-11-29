@@ -3,7 +3,7 @@ import pLimit from "p-limit";
 import { cpus } from "node:os";
 import { getDb } from "@/lib/db/client";
 import { walkClaudeProjects, indexFile } from "@/lib/indexer/incremental";
-import { setMeta } from "@/lib/db/queries";
+import { setMeta, pruneMissingFiles } from "@/lib/db/queries";
 
 export interface BackfillProgress {
   total: number;
@@ -17,7 +17,7 @@ export interface BackfillProgress {
 export type BackfillListener = (p: BackfillProgress) => void;
 
 /**
- * Full backfill pass. Walks ~/.claude/projects/, streams each JSONL, and
+ * Full backfill pass. Walks every configured projects/ folder, streams each JSONL, and
  * upserts aggregates. Processes files in mtime-desc order so recent sessions
  * appear first in the UI.
  *
@@ -83,6 +83,18 @@ export async function runBackfill(listener: BackfillListener): Promise<BackfillP
   );
 
   await Promise.all(tasks);
+
+  // Drop sessions whose file no longer exists under any configured source
+  // (deleted, or left over from a different CLAUDE_MACHINES_DIR setting).
+  // Skipped when nothing was discovered so a briefly-unmounted share doesn't
+  // wipe the whole index.
+  if (files.length > 0) {
+    try {
+      pruneMissingFiles(db, new Set(files.map((f) => f.path)));
+    } catch (err) {
+      progress.lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
 
   progress.phase = "done";
   listener(progress);

@@ -8,6 +8,7 @@ import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { formatNumber, formatTokens } from "@/lib/utils";
 import type { AnalyticsData, ProjectRow } from "@/lib/types";
+import { useMachine, withMachine } from "@/lib/use-machine";
 import {
   DollarSign,
   Clock,
@@ -103,17 +104,26 @@ export default function AnalyticsPage() {
   const [data, setData] = useState<AnalyticsData | null>(null);
   const [projects, setProjects] = useState<ProjectRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const machine = useMachine();
 
   useEffect(() => {
+    if (machine === undefined) return;
+    let cancelled = false;
     Promise.all([
-      fetch("/api/stats/analytics").then((r) => r.json()),
-      fetch("/api/projects").then((r) => r.json()),
+      fetch(withMachine("/api/stats/analytics", machine)).then((r) => r.json()),
+      fetch(withMachine("/api/projects", machine)).then((r) => r.json()),
     ]).then(([aJson, pJson]) => {
+      if (cancelled) return;
       setData(aJson.analytics ?? null);
       setProjects(pJson.projects ?? []);
       setLoading(false);
-    }).catch(() => setLoading(false));
-  }, []);
+    }).catch(() => {
+      if (!cancelled) setLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [machine]);
 
   if (loading) {
     return (

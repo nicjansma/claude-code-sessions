@@ -10,7 +10,7 @@ import {
   refreshProjectStats,
 } from "@/lib/db/queries";
 import { decodeEncodedPath } from "@/lib/indexer/encode-path";
-import { CLAUDE_PROJECTS } from "@/lib/paths";
+import { listProjectSources, machineForFile } from "@/lib/paths";
 
 /**
  * Index a single JSONL file. Handles:
@@ -56,13 +56,13 @@ export async function indexFile(db: Database.Database, filePath: string): Promis
       return;
     }
 
-    // Resolve project from the CLAUDE_PROJECTS-relative directory
+    // Resolve project from the encoded-cwd directory the file lives in
     const encodedFolder = basename(dirnameSafe(filePath));
     // Prefer `cwd` from JSONL as ground truth; fall back to decode heuristic
     const decoded = agg.cwd ?? decodeEncodedPath(encodedFolder);
     const projectId = upsertProject(db, encodedFolder, decoded);
 
-    upsertSession(db, agg, projectId);
+    upsertSession(db, agg, projectId, machineForFile(filePath));
     refreshProjectStats(db, projectId);
 
     upsertIndexState({
@@ -98,29 +98,35 @@ function dirnameSafe(p: string): string {
   return idx >= 0 ? p.slice(0, idx) : p;
 }
 
-/** Walk ~/.claude/projects/ and return absolute paths of all top-level .jsonl files. */
+/**
+ * Walk every configured projects/ folder (~/.claude/projects, or each
+ * $CLAUDE_MACHINES_DIR/<machine>/projects) and return absolute paths of all
+ * top-level .jsonl session files.
+ */
 export function walkClaudeProjects(): string[] {
   const result: string[] = [];
-  let projectDirs: string[];
-  try {
-    projectDirs = readdirSync(CLAUDE_PROJECTS, { withFileTypes: true })
-      .filter((d) => d.isDirectory())
-      .map((d) => d.name);
-  } catch {
-    return result;
-  }
-
-  for (const proj of projectDirs) {
-    const absProj = join(CLAUDE_PROJECTS, proj);
-    let entries;
+  for (const source of listProjectSources()) {
+    let projectDirs: string[];
     try {
-      entries = readdirSync(absProj, { withFileTypes: true });
+      projectDirs = readdirSync(source.projectsDir, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => d.name);
     } catch {
       continue;
     }
-    for (const e of entries) {
-      if (e.isFile() && e.name.endsWith(".jsonl")) {
-        result.push(join(absProj, e.name));
+
+    for (const proj of projectDirs) {
+      const absProj = join(source.projectsDir, proj);
+      let entries;
+      try {
+        entries = readdirSync(absProj, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const e of entries) {
+        if (e.isFile() && e.name.endsWith(".jsonl")) {
+          result.push(join(absProj, e.name));
+        }
       }
     }
   }

@@ -11,6 +11,8 @@ interface Props {
   loading?: boolean;
   emptyMessage?: string;
   focusedIndex?: number;
+  /** Show each row's source machine (when viewing all machines). */
+  showMachine?: boolean;
 }
 
 export function SessionListTable({
@@ -18,6 +20,7 @@ export function SessionListTable({
   loading,
   emptyMessage,
   focusedIndex = -1,
+  showMachine = false,
 }: Props) {
   const parentRef = useRef<HTMLDivElement>(null);
 
@@ -79,6 +82,7 @@ export function SessionListTable({
               <SessionListRow
                 session={session}
                 focused={virtualItem.index === focusedIndex}
+                showMachine={showMachine}
               />
             </div>
           );

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { getSelectedMachine } from "@/lib/use-machine";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -363,6 +364,7 @@ export function AiChat() {
         body: JSON.stringify({
           messages: newMessages,
           timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          machine: getSelectedMachine(),
         }),
       });
 

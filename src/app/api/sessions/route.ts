@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { listSessions } from "@/lib/db/queries";
+import { machineParam } from "@/lib/machine-param";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -17,6 +18,7 @@ export async function GET(req: NextRequest): Promise<Response> {
 
   const sessions = listSessions({
     projectId: projectId ? Number(projectId) : undefined,
+    machine: machineParam(req),
     model: model ?? undefined,
     dateFrom: dateFrom ? Number(dateFrom) : undefined,
     dateTo: dateTo ? Number(dateTo) : undefined,

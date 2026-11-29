@@ -21,6 +21,7 @@ import {
   Play,
 } from "lucide-react";
 import { toast } from "sonner";
+import { useMachine, withMachine } from "@/lib/use-machine";
 
 export default function SettingsPage() {
   const pathname = usePathname();
@@ -28,17 +29,19 @@ export default function SettingsPage() {
   const [indexStatus, setIndexStatus] = useState<IndexStatus | null>(null);
   const [reindexing, setReindexing] = useState(false);
   const [embeddingsStarting, setEmbeddingsStarting] = useState(false);
+  const machine = useMachine();
 
   const loadSide = useCallback(async () => {
+    if (machine === undefined) return;
     const [pRes, iRes] = await Promise.all([
-      fetch("/api/projects"),
+      fetch(withMachine("/api/projects", machine)),
       fetch("/api/index/status"),
     ]);
     const pJson = await pRes.json();
     const iJson = await iRes.json();
     setProjects(pJson.projects ?? []);
     setIndexStatus(iJson.status ?? null);
-  }, []);
+  }, [machine]);
 
   useEffect(() => {
     loadSide();

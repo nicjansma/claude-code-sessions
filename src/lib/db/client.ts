@@ -12,7 +12,8 @@ let _vecLoaded = false;
 // requires re-indexing every JSONL file. The startup migration below clears
 // `index_state` on mismatch so the backfill walks every file again.
 //   v1 → v2: added messages_fts (full-message keyword index).
-const SCHEMA_VERSION = "2";
+//   v2 → v3: added sessions.machine (multi-machine support).
+const SCHEMA_VERSION = "3";
 const VEC_DIM = 384;
 
 function schemaPath(): string {
@@ -38,6 +39,13 @@ export function getDb(): Database.Database {
   // Apply base schema
   const schema = readFileSync(schemaPath(), "utf8");
   db.exec(schema);
+
+  // Column migrations for databases created before the column existed.
+  const sessionCols = db.prepare<[], { name: string }>("PRAGMA table_info(sessions)").all();
+  if (!sessionCols.some((c) => c.name === "machine")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN machine TEXT NOT NULL DEFAULT 'local'");
+  }
+  db.exec("CREATE INDEX IF NOT EXISTS idx_sessions_machine ON sessions(machine, last_ts DESC)");
 
   // Load sqlite-vec extension and create the vector table
   try {

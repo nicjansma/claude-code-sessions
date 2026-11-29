@@ -13,6 +13,7 @@ import {
   GitBranch,
   Hash,
   MessageSquare,
+  Monitor,
   Terminal,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -157,6 +158,9 @@ export function MetadataSidebar({ session: s }: Props) {
           value={s.projectName}
           subtitle={s.projectPath}
         />
+        {s.machine && s.machine !== "local" && (
+          <MetaRow icon={Monitor} label="Machine" value={s.machine} />
+        )}
         {s.gitBranch && (
           <MetaRow icon={GitBranch} label="Branch" value={s.gitBranch} mono />
         )}

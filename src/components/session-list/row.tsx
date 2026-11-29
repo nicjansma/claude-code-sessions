@@ -5,12 +5,13 @@ import { Badge } from "@/components/ui/badge";
 import { cn, formatNumber, truncate } from "@/lib/utils";
 import { relativeTime } from "@/lib/time";
 import type { SessionRow } from "@/lib/types";
-import { GitBranch, Folder, Layers } from "lucide-react";
+import { GitBranch, Folder, Layers, Monitor } from "lucide-react";
 
 interface Props {
   session: SessionRow;
   active?: boolean;
   focused?: boolean;
+  showMachine?: boolean;
 }
 
 function modelShort(model: string | null): string {
@@ -37,7 +38,7 @@ function contextBar(pct: number | null): string {
   return "bg-emerald-500";
 }
 
-export function SessionListRow({ session: s, active, focused }: Props) {
+export function SessionListRow({ session: s, active, focused, showMachine }: Props) {
   const gist = s.gist || s.firstUserPrompt || "(no prompt)";
   const last = s.lastUserPrompt && s.lastUserPrompt !== s.firstUserPrompt ? s.lastUserPrompt : null;
   const pct = s.contextPct;
@@ -54,6 +55,15 @@ export function SessionListRow({ session: s, active, focused }: Props) {
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">
           <div className="mb-1.5 flex items-center gap-2 text-xs text-muted-foreground">
+            {showMachine && (
+              <>
+                <Monitor className="h-3.5 w-3.5" />
+                <span className="max-w-[140px] truncate font-medium text-foreground/80">
+                  {s.machine}
+                </span>
+                <span className="text-muted-foreground/60">·</span>
+              </>
+            )}
             <Folder className="h-3.5 w-3.5" />
             <span className="max-w-[200px] truncate font-medium text-foreground/80">
               {s.projectName}

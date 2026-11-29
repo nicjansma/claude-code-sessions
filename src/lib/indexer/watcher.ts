@@ -1,10 +1,9 @@
 import chokidar, { type FSWatcher } from "chokidar";
-import { statSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { statSync } from "node:fs";
 import { getDb } from "@/lib/db/client";
 import { indexFile, walkClaudeProjects } from "@/lib/indexer/incremental";
-import { CLAUDE_PROJECTS } from "@/lib/paths";
-import { getIndexState } from "@/lib/db/queries";
+import { parseSessionPath, watchRoot } from "@/lib/paths";
+import { getIndexState, refreshProjectStats } from "@/lib/db/queries";
 
 /**
  * Live filesystem watcher. Debounces per-path so a rapid append burst is
@@ -19,17 +18,26 @@ export class SessionsWatcher {
 
   start(): void {
     if (this.watcher) return;
-    this.watcher = chokidar.watch(`${CLAUDE_PROJECTS}/*/*.jsonl`, {
+    // chokidar v4 has no glob support, so watch the root directory and prune
+    // anything that isn't on the path to a top-level session JSONL (this also
+    // skips subagents/ and tool-results/ folders, which sit one level deeper).
+    this.watcher = chokidar.watch(watchRoot(), {
       persistent: true,
       ignoreInitial: true,
       awaitWriteFinish: { stabilityThreshold: 400, pollInterval: 100 },
-      ignored: (path) => path.includes("/tool-results/") || path.includes("/subagents/"),
+      ignored: (path, stats) => {
+        const parsed = parseSessionPath(path);
+        if (!parsed) return true;
+        // Once we know it's a file, only session JSONLs are interesting.
+        return stats?.isFile() === true && !parsed.complete;
+      },
     });
 
+    const isSession = (p: string) => parseSessionPath(p)?.complete === true;
     this.watcher
-      .on("add", (p) => this.enqueue(p))
-      .on("change", (p) => this.enqueue(p))
-      .on("unlink", (p) => this.handleDelete(p))
+      .on("add", (p) => isSession(p) && this.enqueue(p))
+      .on("change", (p) => isSession(p) && this.enqueue(p))
+      .on("unlink", (p) => isSession(p) && this.handleDelete(p))
       .on("error", (err) => console.warn("[watcher] error:", err));
 
     // Reconciliation every 5 minutes — FSEvents can drop events under load
@@ -76,10 +84,17 @@ export class SessionsWatcher {
   private handleDelete(filePath: string): void {
     const db = getDb();
     try {
+      const row = db
+        .prepare<[string], { project_id: number }>(
+          "SELECT project_id FROM sessions WHERE file_path = ?",
+        )
+        .get(filePath);
       db.prepare(
         "UPDATE sessions SET deleted_at = strftime('%s','now') * 1000 WHERE file_path = ?",
       ).run(filePath);
       db.prepare("DELETE FROM index_state WHERE file_path = ?").run(filePath);
+      if (row) refreshProjectStats(db, row.project_id);
+      for (const fn of this.onChangeListeners) fn(filePath);
     } catch (err) {
       console.warn(`[watcher] delete failed for ${filePath}:`, err);
     }
@@ -109,7 +124,3 @@ export class SessionsWatcher {
     }
   }
 }
-
-// Silence unused import — readdirSync/join reserved for future subagent walker
-void readdirSync;
-void join;

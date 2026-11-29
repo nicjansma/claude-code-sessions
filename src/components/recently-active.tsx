@@ -21,18 +21,20 @@ interface LiveDto {
 
 interface Props {
   refreshSignal: number;
+  /** Restrict to one machine; null = all. */
+  machine?: string | null;
 }
 
 const POLL_MS = 5_000;
 
-export function RecentlyActive({ refreshSignal }: Props) {
+export function RecentlyActive({ refreshSignal, machine = null }: Props) {
   const [data, setData] = useState<LiveDto>({ alive: [], clusters: [] });
   const [copied, setCopied] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     const load = () => {
-      fetch("/api/live-sessions")
+      fetch(machine ? `/api/live-sessions?machine=${encodeURIComponent(machine)}` : "/api/live-sessions")
         .then((r) => r.json())
         .then((j: LiveDto) => {
           if (!cancelled) setData({ alive: j.alive ?? [], clusters: j.clusters ?? [] });
@@ -45,7 +47,7 @@ export function RecentlyActive({ refreshSignal }: Props) {
       cancelled = true;
       clearInterval(id);
     };
-  }, [refreshSignal]);
+  }, [refreshSignal, machine]);
 
   const copy = async (text: string, key: string) => {
     try {

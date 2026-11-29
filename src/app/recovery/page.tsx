@@ -5,17 +5,20 @@ import { usePathname } from "next/navigation";
 import { Sidebar } from "@/components/sidebar";
 import { RecentlyActive } from "@/components/recently-active";
 import type { ProjectRow } from "@/lib/types";
+import { useMachine, withMachine } from "@/lib/use-machine";
 
 export default function RecoveryPage() {
   const pathname = usePathname();
   const [projects, setProjects] = useState<ProjectRow[]>([]);
+  const machine = useMachine();
 
   useEffect(() => {
-    fetch("/api/projects")
+    if (machine === undefined) return;
+    fetch(withMachine("/api/projects", machine))
       .then((r) => r.json())
       .then((j: { projects?: ProjectRow[] }) => setProjects(j.projects ?? []))
       .catch(() => {});
-  }, []);
+  }, [machine]);
 
   return (
     <div className="flex h-screen bg-background text-foreground">
@@ -33,7 +36,7 @@ export default function RecoveryPage() {
           </p>
         </div>
         <div className="flex-1 px-6 py-5">
-          <RecentlyActive refreshSignal={0} />
+          {machine !== undefined && <RecentlyActive refreshSignal={0} machine={machine} />}
         </div>
       </main>
     </div>

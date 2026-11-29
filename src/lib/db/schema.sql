@@ -15,6 +15,9 @@ CREATE INDEX IF NOT EXISTS idx_projects_last_active ON projects(last_active_at D
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
   project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  -- Source machine (subfolder of CLAUDE_MACHINES_DIR, or 'local'). Index on
+  -- this column is created in client.ts after the ALTER TABLE migration.
+  machine TEXT NOT NULL DEFAULT 'local',
   file_path TEXT NOT NULL UNIQUE,
   cwd TEXT,
   git_branch TEXT,

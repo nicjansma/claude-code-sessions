@@ -18,7 +18,7 @@
 import { spawn } from "node:child_process";
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { CLAUDE_PROJECTS } from "@/lib/paths";
+import { listProjectSources } from "@/lib/paths";
 import { encodePathForClaude } from "@/lib/indexer/encode-path";
 import { upsertLiveness } from "@/lib/db/queries";
 
@@ -131,21 +131,28 @@ function parseLsofCwd(output: string): PidCwd[] {
   return out;
 }
 
-/** Top-n most recently modified *.jsonl files in ~/.claude/projects/<encoded-cwd>/. */
+/**
+ * Top-n most recently modified *.jsonl files in <projects>/<encoded-cwd>/,
+ * searched across every configured source. In multi-machine mode we can't tell
+ * which machine folder is "this" host, so the freshest files win.
+ */
 async function recentSessionsForCwd(cwd: string, n: number): Promise<string[]> {
   const encoded = encodePathForClaude(cwd);
-  const dir = join(CLAUDE_PROJECTS, encoded);
-  let entries: string[];
-  try {
-    entries = await readdir(dir);
-  } catch {
-    return [];
+  const jsonls: { dir: string; f: string }[] = [];
+  for (const source of listProjectSources()) {
+    const dir = join(source.projectsDir, encoded);
+    try {
+      for (const f of await readdir(dir)) {
+        if (f.endsWith(".jsonl")) jsonls.push({ dir, f });
+      }
+    } catch {
+      // no such project on this machine
+    }
   }
-  const jsonls = entries.filter((f) => f.endsWith(".jsonl"));
   if (jsonls.length === 0) return [];
 
   const withMtime = await Promise.all(
-    jsonls.map(async (f) => {
+    jsonls.map(async ({ dir, f }) => {
       try {
         const s = await stat(join(dir, f));
         return { id: f.slice(0, -".jsonl".length), mtime: s.mtimeMs };

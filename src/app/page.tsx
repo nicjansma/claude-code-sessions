@@ -19,6 +19,7 @@ import type {
 import { Progress } from "@/components/ui/progress";
 import { Loader2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useMachine, withMachine } from "@/lib/use-machine";
 
 const EMPTY_FILTERS: SessionFilters = {
   model: null,
@@ -29,6 +30,7 @@ const EMPTY_FILTERS: SessionFilters = {
 export default function HomePage() {
   const pathname = usePathname();
   const router = useRouter();
+  const machine = useMachine();
 
   const [projects, setProjects] = useState<ProjectRow[]>([]);
   const [stats, setStats] = useState<AppStats | null>(null);
@@ -78,10 +80,11 @@ export default function HomePage() {
   }, [sessions]);
 
   const fetchSideData = useCallback(async () => {
+    if (machine === undefined) return;
     try {
       const [pRes, sRes, iRes] = await Promise.all([
-        fetch("/api/projects"),
-        fetch("/api/stats"),
+        fetch(withMachine("/api/projects", machine)),
+        fetch(withMachine("/api/stats", machine)),
         fetch("/api/index/status"),
       ]);
       const pJson = await pRes.json();
@@ -93,10 +96,19 @@ export default function HomePage() {
     } catch {
       // noop — the SSE /api/events channel will catch us up
     }
-  }, []);
+  }, [machine]);
+
+  // Switching machines: drop the project filter if that project has no
+  // sessions on the newly selected machine.
+  useEffect(() => {
+    if (activeProjectId != null && !projects.some((p) => p.id === activeProjectId)) {
+      setActiveProjectId(null);
+    }
+  }, [projects, activeProjectId]);
 
   // Load sessions (list or search) whenever inputs change
   useEffect(() => {
+    if (machine === undefined) return;
     let cancelled = false;
     setLoading(true);
 
@@ -107,6 +119,7 @@ export default function HomePage() {
           url.searchParams.set("q", query.trim());
           url.searchParams.set("mode", mode);
           url.searchParams.set("limit", "100");
+          if (machine) url.searchParams.set("machine", machine);
           const res = await fetch(url);
           const json = await res.json();
           if (cancelled) return;
@@ -121,6 +134,7 @@ export default function HomePage() {
           if (filters.hasBranch) url.searchParams.set("hasBranch", "true");
           if (filters.hasSubagents) url.searchParams.set("hasSubagents", "true");
           url.searchParams.set("limit", "500");
+          if (machine) url.searchParams.set("machine", machine);
           const res = await fetch(url);
           const json = await res.json();
           if (cancelled) return;
@@ -138,7 +152,7 @@ export default function HomePage() {
       cancelled = true;
       clearTimeout(handle);
     };
-  }, [query, mode, activeProjectId, filters, refreshTick]);
+  }, [query, mode, activeProjectId, filters, refreshTick, machine]);
 
   // Initial + periodic refresh of the side data
   useEffect(() => {
@@ -215,6 +229,9 @@ export default function HomePage() {
                 {indexStatus
                   ? `${indexStatus.sessionsTotal.toLocaleString()} sessions indexed`
                   : "Indexing…"}
+                {machine && stats
+                  ? ` · ${stats.totalSessions.toLocaleString()} on ${machine}`
+                  : ""}
               </p>
             </div>
             <Button
@@ -267,6 +284,7 @@ export default function HomePage() {
             sessions={sessions}
             loading={loading}
             focusedIndex={focusedIndex}
+            showMachine={!machine && sessions.some((s) => s.machine !== sessions[0]?.machine)}
             emptyMessage={
               query.trim()
                 ? `No sessions matched "${query.trim()}".`

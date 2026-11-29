@@ -95,6 +95,8 @@ export interface SessionRow {
   projectId: number;
   projectName: string;
   projectPath: string;
+  /** Source machine (CLAUDE_MACHINES_DIR subfolder name, or "local"). */
+  machine: string;
   cwd: string | null;
   gitBranch: string | null;
   firstTs: number | null;
@@ -117,6 +119,18 @@ export interface SessionRow {
   contextPct: number | null;
   contextTokens: number | null;
   contextWindow: number | null;
+}
+
+export interface MachineInfo {
+  name: string;
+  sessionCount: number;
+  lastActiveAt: number | null;
+}
+
+export interface MachinesResponse {
+  /** True when CLAUDE_MACHINES_DIR is set (sessions come from per-machine subfolders). */
+  multiMachine: boolean;
+  machines: MachineInfo[];
 }
 
 export interface ProjectRow {

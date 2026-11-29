@@ -10,6 +10,7 @@ import type { ProjectRow } from "@/lib/types";
 import { Folder, Settings, LayoutGrid, MessageSquareText, Sun, Moon, BarChart3, LifeBuoy } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useEffect, useState } from "react";
+import { MachineSelector } from "@/components/machine-selector";
 
 interface Props {
   projects: ProjectRow[];
@@ -36,6 +37,7 @@ export function Sidebar({ projects, activeProjectId, onSelectProject, pathname }
           </div>
         </div>
       </div>
+      <MachineSelector />
       <Separator />
       <nav className="flex flex-col gap-1 px-3 py-3">
         <Link

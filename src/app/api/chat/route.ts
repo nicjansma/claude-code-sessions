@@ -188,24 +188,26 @@ const tools: Anthropic.Messages.Tool[] = [
 function executeTool(
   name: string,
   input: Record<string, unknown>,
+  machine: string | null,
 ): unknown {
   switch (name) {
     case "search_sessions": {
       const query = input.query as string;
       const limit = Math.min(50, Math.max(1, (input.limit as number) || 20));
-      return keywordSearch(query, limit);
+      return keywordSearch(query, limit, machine);
     }
     case "get_token_usage":
-      return getTokenUsageByPeriod();
+      return getTokenUsageByPeriod(machine);
     case "get_app_stats":
-      return getAppStats();
+      return getAppStats(machine);
     case "get_session_detail": {
       const session = getSession(input.session_id as string);
-      if (!session) return { error: "Session not found" };
+      if (!session || (machine && session.machine !== machine))
+        return { error: "Session not found" };
       return session;
     }
     case "list_sessions": {
-      const opts: ListSessionOpts = {};
+      const opts: ListSessionOpts = { machine };
       if (input.project_id != null) opts.projectId = input.project_id as number;
       if (input.date_from != null) opts.dateFrom = input.date_from as number;
       if (input.date_to != null) opts.dateTo = input.date_to as number;
@@ -219,9 +221,9 @@ function executeTool(
       return listSessions(opts);
     }
     case "list_projects":
-      return listProjects();
+      return listProjects(machine);
     case "prepare_standup":
-      return executeStandup(input.user_timezone as string);
+      return executeStandup(input.user_timezone as string, machine);
     default:
       return { error: `Unknown tool: ${name}` };
   }
@@ -231,7 +233,7 @@ function executeTool(
 // Standup preparation
 // ---------------------------------------------------------------------------
 
-function executeStandup(userTimezone: string): unknown {
+function executeStandup(userTimezone: string, machine: string | null): unknown {
   // Load saved config (meeting time), fall back to 09:30
   const raw = getMeta("standup_config");
   const config = raw
@@ -254,6 +256,7 @@ function executeStandup(userTimezone: string): unknown {
 
   // Fetch all sessions active in this window
   const sessions = listSessions({
+    machine,
     dateFrom: sinceMs,
     dateTo: nowMs,
     limit: 100,
@@ -378,7 +381,7 @@ export async function POST(req: Request): Promise<Response> {
     );
   }
 
-  let body: { messages?: ChatMessage[]; timezone?: string };
+  let body: { messages?: ChatMessage[]; timezone?: string; machine?: string | null };
   try {
     body = await req.json();
   } catch {
@@ -397,7 +400,13 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   const userTimezone = body.timezone || "UTC";
-  const systemPrompt = SYSTEM_PROMPT + `\n\nThe user's browser timezone is: ${userTimezone}. Use this when calling prepare_standup.`;
+  const machine = typeof body.machine === "string" && body.machine.trim() ? body.machine.trim() : null;
+  const systemPrompt =
+    SYSTEM_PROMPT +
+    `\n\nThe user's browser timezone is: ${userTimezone}. Use this when calling prepare_standup.` +
+    (machine
+      ? `\n\nThe user is currently viewing only sessions from the machine "${machine}". All tool results are already restricted to that machine; mention this scope when it matters to the answer.`
+      : "");
 
   const client = new Anthropic({ apiKey });
 
@@ -517,6 +526,7 @@ export async function POST(req: Request): Promise<Response> {
                 const result = executeTool(
                   tb.name,
                   tb.input as Record<string, unknown>,
+                  machine,
                 );
                 return {
                   type: "tool_result" as const,
