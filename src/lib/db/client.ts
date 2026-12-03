@@ -13,7 +13,8 @@ let _vecLoaded = false;
 // `index_state` on mismatch so the backfill walks every file again.
 //   v1 → v2: added messages_fts (full-message keyword index).
 //   v2 → v3: added sessions.machine (multi-machine support).
-const SCHEMA_VERSION = "3";
+//   v3 → v4: added sessions.archived / archived_at (Claude Code archive sidecar).
+const SCHEMA_VERSION = "4";
 const VEC_DIM = 384;
 
 function schemaPath(): string {
@@ -46,6 +47,12 @@ export function getDb(): Database.Database {
     db.exec("ALTER TABLE sessions ADD COLUMN machine TEXT NOT NULL DEFAULT 'local'");
   }
   db.exec("CREATE INDEX IF NOT EXISTS idx_sessions_machine ON sessions(machine, last_ts DESC)");
+  if (!sessionCols.some((c) => c.name === "archived")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!sessionCols.some((c) => c.name === "archived_at")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN archived_at INTEGER");
+  }
 
   // Load sqlite-vec extension and create the vector table
   try {

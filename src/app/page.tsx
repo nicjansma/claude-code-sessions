@@ -7,6 +7,7 @@ import { StatsHeader } from "@/components/stats-header";
 import { SearchBar, type SearchMode } from "@/components/search-bar";
 import { SessionListTable } from "@/components/session-list/table";
 import {
+  EMPTY_FILTERS,
   SessionListFilters,
   type SessionFilters,
 } from "@/components/session-list/filters";
@@ -20,12 +21,6 @@ import { Progress } from "@/components/ui/progress";
 import { Loader2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useMachine, withMachine } from "@/lib/use-machine";
-
-const EMPTY_FILTERS: SessionFilters = {
-  model: null,
-  hasBranch: false,
-  hasSubagents: false,
-};
 
 export default function HomePage() {
   const pathname = usePathname();
@@ -125,7 +120,13 @@ export default function HomePage() {
           if (cancelled) return;
           // /api/search returns SessionRow[] directly (not wrapped in SearchHit)
           const results: SessionRow[] = json.results ?? [];
-          setSessions(results);
+          // Search ignores the other list filters, but the archived scope
+          // should stick so archived sessions don't leak back into results.
+          setSessions(
+            filters.archived === "all"
+              ? results
+              : results.filter((s) => s.archived === (filters.archived === "archived")),
+          );
         } else {
           const url = new URL("/api/sessions", window.location.origin);
           if (activeProjectId != null)
@@ -133,6 +134,8 @@ export default function HomePage() {
           if (filters.model) url.searchParams.set("model", filters.model);
           if (filters.hasBranch) url.searchParams.set("hasBranch", "true");
           if (filters.hasSubagents) url.searchParams.set("hasSubagents", "true");
+          if (filters.archived !== "all")
+            url.searchParams.set("archived", String(filters.archived === "archived"));
           url.searchParams.set("limit", "500");
           if (machine) url.searchParams.set("machine", machine);
           const res = await fetch(url);
@@ -175,14 +178,19 @@ export default function HomePage() {
     };
 
     let lastSessionCount = -1;
+    let lastArchivedCount = -1;
     es.addEventListener("status", (e) => {
       try {
         const data = JSON.parse((e as MessageEvent).data) as IndexStatus;
         setIndexStatus(data);
-        if (lastSessionCount !== -1 && data.sessionsTotal !== lastSessionCount) {
+        if (
+          (lastSessionCount !== -1 && data.sessionsTotal !== lastSessionCount) ||
+          (lastArchivedCount !== -1 && data.archivedTotal !== lastArchivedCount)
+        ) {
           scheduleRefresh();
         }
         lastSessionCount = data.sessionsTotal;
+        lastArchivedCount = data.archivedTotal;
       } catch {}
     });
     es.onerror = () => {

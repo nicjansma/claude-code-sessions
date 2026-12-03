@@ -1,7 +1,8 @@
 import { statSync } from "node:fs";
-import { basename, dirname } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { JsonlLine, SessionAggregate } from "@/lib/types";
 import { streamJsonl, extractText } from "@/lib/jsonl/stream-parse";
+import { readArchivedAt, isArchived } from "@/lib/jsonl/archive";
 
 const GIST_MAX = 180;
 
@@ -40,16 +41,19 @@ export async function buildSessionAggregate(filePath: string): Promise<SessionAg
     gist: null,
     durationMs: null,
     hasSubagents: false,
+    archived: false,
+    archivedAt: null,
     allMessageText: "",
   };
 
   const modelCounts = new Map<string, number>();
   // Buffer message text into an array; one final join() avoids O(N²) string concat.
   const messageTexts: string[] = [];
+  const state: ConsumeState = { lastHumanPromptTs: null };
 
   try {
     for await (const { line } of streamJsonl(filePath)) {
-      consume(line, agg, modelCounts, messageTexts);
+      consume(line, agg, modelCounts, messageTexts, state);
     }
   } catch (err) {
     // Return what we have so far — indexer will record the error on index_state
@@ -77,17 +81,35 @@ export async function buildSessionAggregate(filePath: string): Promise<SessionAg
 
   agg.allMessageText = messageTexts.join("\n");
 
-  // Subagents subdirectory sibling?
+  // Subagents live in <id>/subagents/. The <id>/ folder alone isn't enough:
+  // it also holds tool-results/ and the archived.json sidecar.
   try {
-    const sidecar = statSync(filePath.replace(/\.jsonl$/, ""));
+    const sidecar = statSync(join(filePath.replace(/\.jsonl$/, ""), "subagents"));
     if (sidecar.isDirectory()) {
       agg.hasSubagents = true;
     }
   } catch {
-    // no sidecar dir
+    // no subagents dir
   }
 
+  const archivedAt = readArchivedAt(filePath);
+  agg.archived = isArchived(archivedAt, state.lastHumanPromptTs);
+  agg.archivedAt = agg.archived ? archivedAt : null;
+
   return agg;
+}
+
+interface ConsumeState {
+  /** Timestamp of the latest prompt typed by the human (not tool results / meta). */
+  lastHumanPromptTs: number | null;
+}
+
+function isToolResultOnly(content: unknown): boolean {
+  return (
+    Array.isArray(content) &&
+    content.length > 0 &&
+    content.every((c) => (c as { type?: unknown } | null)?.type === "tool_result")
+  );
 }
 
 function consume(
@@ -95,6 +117,7 @@ function consume(
   agg: SessionAggregate,
   modelCounts: Map<string, number>,
   messageTexts: string[],
+  state: ConsumeState,
 ): void {
   // Session-level fields — set once from whichever line has them first
   if (!agg.cwd && typeof line.cwd === "string") agg.cwd = line.cwd;
@@ -116,6 +139,18 @@ function consume(
   if (type === "user") {
     agg.messageCount += 1;
     if (!line.isSidechain) agg.userMessageCount += 1;
+    if (
+      !line.isSidechain &&
+      !line.isMeta &&
+      !line.isCompactSummary &&
+      typeof line.timestamp === "string" &&
+      !isToolResultOnly(line.message?.content)
+    ) {
+      const ts = Date.parse(line.timestamp);
+      if (!Number.isNaN(ts) && (state.lastHumanPromptTs == null || ts > state.lastHumanPromptTs)) {
+        state.lastHumanPromptTs = ts;
+      }
+    }
     const text = extractText(line.message?.content).trim();
     if (text) {
       if (!agg.firstUserPrompt) agg.firstUserPrompt = text;

@@ -9,13 +9,23 @@ import {
 } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { GitBranch, Layers, X } from "lucide-react";
+import { Archive, GitBranch, Layers, X } from "lucide-react";
+
+export type ArchivedFilter = "all" | "active" | "archived";
 
 export interface SessionFilters {
   model: string | null;
   hasBranch: boolean;
   hasSubagents: boolean;
+  archived: ArchivedFilter;
 }
+
+export const EMPTY_FILTERS: SessionFilters = {
+  model: null,
+  hasBranch: false,
+  hasSubagents: false,
+  archived: "all",
+};
 
 interface Props {
   filters: SessionFilters;
@@ -27,7 +37,10 @@ const ALL = "__all__";
 
 export function SessionListFilters({ filters, onChange, models }: Props) {
   const active =
-    filters.model != null || filters.hasBranch || filters.hasSubagents;
+    filters.model != null ||
+    filters.hasBranch ||
+    filters.hasSubagents ||
+    filters.archived !== "all";
 
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -47,6 +60,27 @@ export function SessionListFilters({ filters, onChange, models }: Props) {
               {m.replace(/^claude-/, "")}
             </SelectItem>
           ))}
+        </SelectContent>
+      </Select>
+
+      <Select
+        value={filters.archived}
+        onValueChange={(v) => onChange({ ...filters, archived: v as ArchivedFilter })}
+      >
+        <SelectTrigger
+          className={cn(
+            "h-8 w-[150px] gap-1.5 border-border/60 bg-card/50 text-xs",
+            filters.archived !== "all" &&
+              "border-[hsl(var(--brand)/0.5)] bg-[hsl(var(--brand)/0.1)] text-foreground",
+          )}
+        >
+          <Archive className="h-3 w-3 shrink-0" />
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="all">Active + archived</SelectItem>
+          <SelectItem value="active">Not archived</SelectItem>
+          <SelectItem value="archived">Archived only</SelectItem>
         </SelectContent>
       </Select>
 
@@ -81,9 +115,7 @@ export function SessionListFilters({ filters, onChange, models }: Props) {
           variant="ghost"
           size="sm"
           className="h-8 gap-1 px-2 text-xs text-muted-foreground"
-          onClick={() =>
-            onChange({ model: null, hasBranch: false, hasSubagents: false })
-          }
+          onClick={() => onChange(EMPTY_FILTERS)}
         >
           <X className="h-3 w-3" /> Clear
         </Button>

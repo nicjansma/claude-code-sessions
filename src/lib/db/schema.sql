@@ -40,6 +40,10 @@ CREATE TABLE IF NOT EXISTS sessions (
   gist TEXT,
   duration_ms INTEGER,
   has_subagents INTEGER NOT NULL DEFAULT 0,
+  -- Archived in Claude Code (<id>/archived.json sidecar). Columns are added by
+  -- the ALTER TABLE migration in client.ts for older databases.
+  archived INTEGER NOT NULL DEFAULT 0,
+  archived_at INTEGER,
   deleted_at INTEGER,
   created_at INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
   updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000)
@@ -111,3 +115,13 @@ CREATE TABLE IF NOT EXISTS session_liveness (
   last_seen_alive INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_session_liveness_last_seen ON session_liveness(last_seen_alive DESC);
+
+-- Session IDs archived in the VS Code Claude Code extension. VS Code keeps the
+-- list (`hiddenSessionIds`) in its own globalState DB (state.vscdb) on the
+-- machine running the VS Code UI, so it's synced in separately and mirrored
+-- here by src/lib/indexer/vscode-archive.ts. Not FK'd to sessions: the list
+-- can name sessions we haven't indexed (yet).
+CREATE TABLE IF NOT EXISTS vscode_archived (
+  session_id TEXT PRIMARY KEY,
+  source TEXT NOT NULL
+);

@@ -15,6 +15,8 @@ export async function GET(req: NextRequest): Promise<Response> {
   const offset = searchParams.get("offset");
   const hasBranch = searchParams.get("hasBranch");
   const hasSubagents = searchParams.get("hasSubagents");
+  // "true" = archived only, "false" = hide archived, absent = both
+  const archived = searchParams.get("archived");
 
   const sessions = listSessions({
     projectId: projectId ? Number(projectId) : undefined,
@@ -26,6 +28,7 @@ export async function GET(req: NextRequest): Promise<Response> {
     offset: offset ? Number(offset) : 0,
     hasGitBranch: hasBranch === "true",
     hasSubagents: hasSubagents === "true",
+    archived: archived === "true" ? true : archived === "false" ? false : undefined,
   });
   return NextResponse.json({ sessions });
 }

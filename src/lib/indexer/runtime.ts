@@ -1,7 +1,7 @@
 import type { BackfillProgress } from "@/lib/indexer/backfill";
 import { runBackfill } from "@/lib/indexer/backfill";
 import { SessionsWatcher } from "@/lib/indexer/watcher";
-import { countIndexedFiles, countSessions, getMeta } from "@/lib/db/queries";
+import { countArchivedSessions, countIndexedFiles, countSessions, getMeta } from "@/lib/db/queries";
 import type { IndexStatus } from "@/lib/types";
 import { walkClaudeProjects } from "@/lib/indexer/incremental";
 
@@ -65,6 +65,7 @@ export function getIndexStatus(): IndexStatus {
     filesTotal: total,
     filesIndexed: countIndexedFiles(),
     sessionsTotal: countSessions(),
+    archivedTotal: countArchivedSessions(),
     running: s.backfill?.phase === "indexing" || s.backfill?.phase === "discovering",
     phase: s.backfill
       ? s.backfill.phase === "indexing" || s.backfill.phase === "discovering"

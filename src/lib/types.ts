@@ -81,6 +81,13 @@ export interface SessionAggregate {
   durationMs: number | null;
   hasSubagents: boolean;
   /**
+   * Archived per the <id>/archived.json sidecar (and no newer human prompt).
+   * The VS Code extension's own archive list is applied at query time.
+   */
+  archived: boolean;
+  /** When the session was archived (ms), if `archived`. */
+  archivedAt: number | null;
+  /**
    * Concatenated text from every user + assistant content block in the file,
    * joined with newlines. Powers the `messages_fts` index so keyword search
    * finds words that appear anywhere in the conversation (not just the
@@ -116,6 +123,8 @@ export interface SessionRow {
   lastUserPrompt: string | null;
   gist: string | null;
   hasSubagents: boolean;
+  archived: boolean;
+  archivedAt: number | null;
   contextPct: number | null;
   contextTokens: number | null;
   contextWindow: number | null;
@@ -168,6 +177,8 @@ export interface IndexStatus {
   filesTotal: number;
   filesIndexed: number;
   sessionsTotal: number;
+  /** Archived session count; the UI reloads the list when it changes. */
+  archivedTotal: number;
   running: boolean;
   phase: "idle" | "backfill" | "watching" | "reconcile" | "error";
   lastBackfillAt: number | null;

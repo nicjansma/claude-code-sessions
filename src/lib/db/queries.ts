@@ -33,6 +33,8 @@ interface SessionDbRow {
   last_user_prompt: string | null;
   gist: string | null;
   has_subagents: number;
+  archived: number;
+  archived_at: number | null;
   project_name: string;
   project_path: string;
 }
@@ -74,11 +76,19 @@ function rowToSession(row: SessionDbRow): SessionRow {
     lastUserPrompt: row.last_user_prompt,
     gist: row.gist,
     hasSubagents: row.has_subagents === 1,
+    archived: row.archived === 1,
+    archivedAt: row.archived_at,
     contextPct: ctx.pct,
     contextTokens: ctx.used,
     contextWindow: ctx.window,
   };
 }
+
+/**
+ * Archived = Claude Code's <id>/archived.json sidecar (sessions.archived) or
+ * the VS Code extension's archived list (vscode_archived, see vscode-archive.ts).
+ */
+const ARCHIVED_SQL = `(s.archived = 1 OR s.id IN (SELECT session_id FROM vscode_archived))`;
 
 const SESSION_COLUMNS = `
   s.id, s.project_id, s.machine, s.file_path, s.cwd, s.git_branch,
@@ -87,6 +97,7 @@ const SESSION_COLUMNS = `
   s.input_tokens, s.output_tokens, s.cache_create_tokens, s.cache_read_tokens,
   s.last_input_tokens, s.last_cache_create_tokens, s.last_cache_read_tokens,
   s.first_user_prompt, s.last_user_prompt, s.gist, s.has_subagents,
+  ${ARCHIVED_SQL} AS archived, s.archived_at,
   p.display_name AS project_name, p.decoded_path AS project_path
 `;
 
@@ -129,7 +140,7 @@ const UPSERT_SESSION_SQL = `
     input_tokens, output_tokens, cache_create_tokens, cache_read_tokens,
     last_input_tokens, last_cache_create_tokens, last_cache_read_tokens,
     first_user_prompt, last_user_prompt, gist, duration_ms,
-    has_subagents,
+    has_subagents, archived, archived_at,
     updated_at
   ) VALUES (
     @id, @project_id, @machine, @file_path, @cwd, @git_branch, @version,
@@ -138,7 +149,7 @@ const UPSERT_SESSION_SQL = `
     @input_tokens, @output_tokens, @cache_create_tokens, @cache_read_tokens,
     @last_input_tokens, @last_cache_create_tokens, @last_cache_read_tokens,
     @first_user_prompt, @last_user_prompt, @gist, @duration_ms,
-    @has_subagents,
+    @has_subagents, @archived, @archived_at,
     strftime('%s','now') * 1000
   )
   ON CONFLICT(id) DO UPDATE SET
@@ -166,6 +177,8 @@ const UPSERT_SESSION_SQL = `
     gist = excluded.gist,
     duration_ms = excluded.duration_ms,
     has_subagents = excluded.has_subagents,
+    archived = excluded.archived,
+    archived_at = excluded.archived_at,
     deleted_at = NULL,
     updated_at = excluded.updated_at
 `;
@@ -213,6 +226,8 @@ export function upsertSession(
     gist: agg.gist,
     duration_ms: agg.durationMs,
     has_subagents: agg.hasSubagents ? 1 : 0,
+    archived: agg.archived ? 1 : 0,
+    archived_at: agg.archivedAt,
   });
 
   // Rebuild FTS row
@@ -306,6 +321,8 @@ export interface ListSessionOpts {
   model?: string;
   hasGitBranch?: boolean;
   hasSubagents?: boolean;
+  /** true = only archived, false = only non-archived, undefined = both. */
+  archived?: boolean;
   limit?: number;
   offset?: number;
 }
@@ -339,6 +356,9 @@ export function listSessions(opts: ListSessionOpts = {}): SessionRow[] {
   }
   if (opts.hasSubagents === true) {
     clauses.push("s.has_subagents = 1");
+  }
+  if (opts.archived != null) {
+    clauses.push(opts.archived ? ARCHIVED_SQL : `NOT ${ARCHIVED_SQL}`);
   }
   params.limit = opts.limit ?? 100;
   params.offset = opts.offset ?? 0;
@@ -711,6 +731,17 @@ export function countIndexedFiles(): number {
   return (
     getDb()
       .prepare<[], { n: number }>("SELECT COUNT(*) AS n FROM index_state WHERE error IS NULL")
+      .get()?.n ?? 0
+  );
+}
+
+/** Archived sessions across all machines (drives live UI refresh). */
+export function countArchivedSessions(): number {
+  return (
+    getDb()
+      .prepare<[], { n: number }>(
+        `SELECT COUNT(*) AS n FROM sessions s WHERE s.deleted_at IS NULL AND ${ARCHIVED_SQL}`,
+      )
       .get()?.n ?? 0
   );
 }

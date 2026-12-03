@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { join, relative, sep, isAbsolute } from "node:path";
+import { join, dirname, relative, sep, isAbsolute, delimiter } from "node:path";
 import { mkdirSync, readdirSync, existsSync } from "node:fs";
 
 /** Root of Claude Code's user data. */
@@ -69,34 +69,100 @@ export function watchRoot(): string {
  *   multi-machine:  <machine>/projects/<encoded-cwd>/<id>.jsonl
  *               or  <machine>/<encoded-cwd>/<id>.jsonl
  */
-export function parseSessionPath(
-  absPath: string,
-): { machine: string; segments: string[]; complete: boolean } | null {
+export function parseSessionPath(absPath: string): {
+  machine: string;
+  segments: string[];
+  complete: boolean;
+  /** Path is a session's `<id>/archived.json` sidecar (see archiveSidecarPath). */
+  archiveSidecar: boolean;
+} | null {
   const rel = relative(watchRoot(), absPath);
-  if (rel === "") return { machine: "", segments: [], complete: false };
+  if (rel === "") return { machine: "", segments: [], complete: false, archiveSidecar: false };
   if (rel.startsWith("..") || isAbsolute(rel)) return null;
   const segs = rel.split(sep);
+  let machine = LOCAL_MACHINE;
+  // Number of leading segments before the <encoded-cwd> folder.
+  let base = 0;
   if (CLAUDE_MACHINES_DIR) {
     if (segs[0].startsWith(".")) return null;
-    if (segs.length === 1) return { machine: segs[0], segments: segs, complete: false };
+    machine = segs[0];
+    if (segs.length === 1) return { machine, segments: segs, complete: false, archiveSidecar: false };
     if (hasNestedProjects(segs[0])) {
-      if (segs[1] !== "projects" || segs.length > 4) return null;
-      const complete = segs.length === 4 && segs[3].endsWith(".jsonl");
-      return { machine: segs[0], segments: segs, complete };
+      if (segs[1] !== "projects") return null;
+      base = 2;
+    } else {
+      base = 1;
     }
-    if (segs.length > 3) return null;
-    const complete = segs.length === 3 && segs[2].endsWith(".jsonl");
-    return { machine: segs[0], segments: segs, complete };
   }
-  if (segs.length > 2) return null;
-  const complete = segs.length === 2 && segs[1].endsWith(".jsonl");
-  return { machine: LOCAL_MACHINE, segments: segs, complete };
+  // Below <encoded-cwd>: either <id>.jsonl, or the <id>/ sidecar folder whose
+  // only interesting child is archived.json (subagents/, tool-results/ etc.
+  // are pruned).
+  const depth = segs.length - base;
+  if (depth > 3) return null;
+  if (depth === 3 && segs[segs.length - 1] !== ARCHIVE_SIDECAR) return null;
+  const complete = depth === 2 && segs[segs.length - 1].endsWith(".jsonl");
+  return { machine, segments: segs, complete, archiveSidecar: depth === 3 };
+}
+
+/** File Claude Code writes next to a session when it's archived in the UI. */
+export const ARCHIVE_SIDECAR = "archived.json";
+
+/** `<project>/<id>.jsonl` → `<project>/<id>/archived.json` */
+export function archiveSidecarPath(sessionFile: string): string {
+  return join(sessionFile.replace(/\.jsonl$/, ""), ARCHIVE_SIDECAR);
+}
+
+/** `<project>/<id>/archived.json` → `<project>/<id>.jsonl` */
+export function sessionFileForArchiveSidecar(sidecar: string): string {
+  return `${dirname(sidecar)}.jsonl`;
 }
 
 /** Machine name a session file belongs to. */
 export function machineForFile(absPath: string): string {
   const parsed = parseSessionPath(absPath);
   return parsed?.machine || LOCAL_MACHINE;
+}
+
+/**
+ * VS Code global-state DBs (state.vscdb) to read the Claude Code extension's
+ * archived-session list from. VS Code stores it on the machine running the
+ * VS Code UI (even for Remote-SSH), so it has to be synced in:
+ *   - multi-machine: any `*.vscdb` file directly inside a machine folder,
+ *     e.g. $CLAUDE_MACHINES_DIR/<machine>/state.vscdb
+ *   - single-machine: this machine's VS Code / VS Code Insiders install
+ *   - plus any paths in $VSCODE_STATE_DBS (separated by the OS path delimiter)
+ */
+export function listVscodeStateDbs(): string[] {
+  const out: string[] = [];
+  if (CLAUDE_MACHINES_DIR) {
+    for (const { machine } of listProjectSources()) {
+      const dir = join(CLAUDE_MACHINES_DIR, machine);
+      try {
+        for (const e of readdirSync(dir, { withFileTypes: true })) {
+          if (e.isFile() && e.name.endsWith(".vscdb")) out.push(join(dir, e.name));
+        }
+      } catch {
+        /* machine folder vanished */
+      }
+    }
+  } else {
+    const userDirs =
+      process.platform === "darwin"
+        ? [join(homedir(), "Library", "Application Support")]
+        : process.platform === "win32"
+          ? [process.env.APPDATA ?? join(homedir(), "AppData", "Roaming")]
+          : [process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config")];
+    for (const base of userDirs) {
+      for (const app of ["Code", "Code - Insiders"]) {
+        const p = join(base, app, "User", "globalStorage", "state.vscdb");
+        if (existsSync(p)) out.push(p);
+      }
+    }
+  }
+  for (const p of (process.env.VSCODE_STATE_DBS ?? "").split(delimiter)) {
+    if (p.trim() && !out.includes(p.trim())) out.push(p.trim());
+  }
+  return out;
 }
 
 /** Our app's data directory. */

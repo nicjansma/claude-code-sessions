@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { cn, formatNumber, truncate } from "@/lib/utils";
 import { relativeTime } from "@/lib/time";
 import type { SessionRow } from "@/lib/types";
-import { GitBranch, Folder, Layers, Monitor } from "lucide-react";
+import { Archive, GitBranch, Folder, Layers, Monitor } from "lucide-react";
 
 interface Props {
   session: SessionRow;
@@ -80,6 +80,13 @@ export function SessionListRow({ session: s, active, focused, showMachine }: Pro
                 <span className="text-muted-foreground/60">·</span>
                 <Layers className="h-3.5 w-3.5" />
                 <span>subagents</span>
+              </>
+            )}
+            {s.archived && (
+              <>
+                <span className="text-muted-foreground/60">·</span>
+                <Archive className="h-3.5 w-3.5" />
+                <span>archived</span>
               </>
             )}
             <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">

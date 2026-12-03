@@ -2,8 +2,12 @@ import chokidar, { type FSWatcher } from "chokidar";
 import { statSync } from "node:fs";
 import { getDb } from "@/lib/db/client";
 import { indexFile, walkClaudeProjects } from "@/lib/indexer/incremental";
-import { parseSessionPath, watchRoot } from "@/lib/paths";
+import { parseSessionPath, sessionFileForArchiveSidecar, watchRoot } from "@/lib/paths";
 import { getIndexState, refreshProjectStats } from "@/lib/db/queries";
+import { syncVscodeArchived } from "@/lib/indexer/vscode-archive";
+
+/** How often to check synced VS Code state DBs for archive changes. */
+const VSCODE_ARCHIVE_POLL_MS = 15_000;
 
 /**
  * Live filesystem watcher. Debounces per-path so a rapid append burst is
@@ -14,13 +18,14 @@ export class SessionsWatcher {
   private watcher: FSWatcher | null = null;
   private debounceTimers = new Map<string, NodeJS.Timeout>();
   private reconcileTimer: NodeJS.Timeout | null = null;
+  private vscodeArchiveTimer: NodeJS.Timeout | null = null;
   private onChangeListeners: Set<(filePath: string) => void> = new Set();
 
   start(): void {
     if (this.watcher) return;
     // chokidar v4 has no glob support, so watch the root directory and prune
-    // anything that isn't on the path to a top-level session JSONL (this also
-    // skips subagents/ and tool-results/ folders, which sit one level deeper).
+    // anything that isn't on the path to a top-level session JSONL or its
+    // <id>/archived.json sidecar (this skips subagents/ and tool-results/).
     this.watcher = chokidar.watch(watchRoot(), {
       persistent: true,
       ignoreInitial: true,
@@ -29,19 +34,40 @@ export class SessionsWatcher {
         const parsed = parseSessionPath(path);
         if (!parsed) return true;
         // Once we know it's a file, only session JSONLs are interesting.
-        return stats?.isFile() === true && !parsed.complete;
+        return stats?.isFile() === true && !parsed.complete && !parsed.archiveSidecar;
       },
     });
 
     const isSession = (p: string) => parseSessionPath(p)?.complete === true;
+    // Archiving/unarchiving only touches the sidecar, so re-index its session
+    // (indexFile reads the sidecar and recomputes the archived flag).
+    const onSidecar = (p: string) => {
+      if (parseSessionPath(p)?.archiveSidecar) this.enqueue(sessionFileForArchiveSidecar(p));
+    };
     this.watcher
-      .on("add", (p) => isSession(p) && this.enqueue(p))
-      .on("change", (p) => isSession(p) && this.enqueue(p))
-      .on("unlink", (p) => isSession(p) && this.handleDelete(p))
+      .on("add", (p) => (isSession(p) ? this.enqueue(p) : onSidecar(p)))
+      .on("change", (p) => (isSession(p) ? this.enqueue(p) : onSidecar(p)))
+      .on("unlink", (p) => (isSession(p) ? this.handleDelete(p) : onSidecar(p)))
       .on("error", (err) => console.warn("[watcher] error:", err));
 
     // Reconciliation every 5 minutes — FSEvents can drop events under load
     this.reconcileTimer = setInterval(() => this.reconcile(), 5 * 60 * 1000);
+
+    // VS Code's archive list lives in state.vscdb files outside the projects
+    // tree (and often on a network share), so poll their mtimes instead of
+    // watching them.
+    this.syncVscodeArchive();
+    this.vscodeArchiveTimer = setInterval(() => this.syncVscodeArchive(), VSCODE_ARCHIVE_POLL_MS);
+  }
+
+  private syncVscodeArchive(): void {
+    try {
+      if (syncVscodeArchived()) {
+        for (const fn of this.onChangeListeners) fn("vscode-archive");
+      }
+    } catch (err) {
+      console.warn("[watcher] VS Code archive sync failed:", err);
+    }
   }
 
   stop(): void {
@@ -52,6 +78,10 @@ export class SessionsWatcher {
     if (this.reconcileTimer) {
       clearInterval(this.reconcileTimer);
       this.reconcileTimer = null;
+    }
+    if (this.vscodeArchiveTimer) {
+      clearInterval(this.vscodeArchiveTimer);
+      this.vscodeArchiveTimer = null;
     }
     for (const t of this.debounceTimers.values()) clearTimeout(t);
     this.debounceTimers.clear();
