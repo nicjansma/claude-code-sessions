@@ -14,7 +14,7 @@ let _vecLoaded = false;
 //   v1 → v2: added messages_fts (full-message keyword index).
 //   v2 → v3: added sessions.machine (multi-machine support).
 //   v3 → v4: added sessions.archived / archived_at (Claude Code archive sidecar).
-const SCHEMA_VERSION = "4";
+const SCHEMA_VERSION = "5";
 const VEC_DIM = 384;
 
 function schemaPath(): string {

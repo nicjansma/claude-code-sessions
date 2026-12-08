@@ -13,6 +13,8 @@ export interface JsonlLine {
     | "permission-mode"
     | "last-prompt"
     | "summary"
+    | "ai-title"
+    | "custom-title"
     | string;
   timestamp?: string;
   cwd?: string;
@@ -50,6 +52,10 @@ export interface JsonlLine {
     };
   };
   lastPrompt?: string;
+  /** `ai-title` lines: Claude Code's generated session title. */
+  aiTitle?: string;
+  /** `custom-title` lines: the user's manual rename. */
+  customTitle?: string;
   [key: string]: unknown;
 }
 

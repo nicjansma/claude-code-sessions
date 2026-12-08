@@ -49,7 +49,7 @@ export async function buildSessionAggregate(filePath: string): Promise<SessionAg
   const modelCounts = new Map<string, number>();
   // Buffer message text into an array; one final join() avoids O(N²) string concat.
   const messageTexts: string[] = [];
-  const state: ConsumeState = { lastHumanPromptTs: null };
+  const state: ConsumeState = { lastHumanPromptTs: null, aiTitle: null, customTitle: null };
 
   try {
     for await (const { line } of streamJsonl(filePath)) {
@@ -70,8 +70,10 @@ export async function buildSessionAggregate(filePath: string): Promise<SessionAg
   }
   agg.models = [...modelCounts.keys()];
 
-  // Heuristic gist: truncated first user prompt, fallback to last
-  const gistSource = agg.firstUserPrompt ?? agg.lastUserPrompt ?? "";
+  // Gist (session title): a manual rename (`custom-title`) beats Claude Code's
+  // generated `ai-title`; otherwise fall back to the first/last user prompt.
+  const gistSource =
+    state.customTitle ?? state.aiTitle ?? agg.firstUserPrompt ?? agg.lastUserPrompt ?? "";
   agg.gist = gistSource ? truncate(gistSource.replace(/\s+/g, " ").trim(), GIST_MAX) : null;
 
   // Duration
@@ -102,6 +104,10 @@ export async function buildSessionAggregate(filePath: string): Promise<SessionAg
 interface ConsumeState {
   /** Timestamp of the latest prompt typed by the human (not tool results / meta). */
   lastHumanPromptTs: number | null;
+  /** Latest `ai-title` line (Claude Code may regenerate it; last one wins). */
+  aiTitle: string | null;
+  /** Latest `custom-title` line, written when the user renames the session. */
+  customTitle: string | null;
 }
 
 function isToolResultOnly(content: unknown): boolean {
@@ -156,6 +162,18 @@ function consume(
       if (!agg.firstUserPrompt) agg.firstUserPrompt = text;
       agg.lastUserPrompt = text;
       messageTexts.push(text);
+    }
+    return;
+  }
+
+  if (type === "ai-title") {
+    if (typeof line.aiTitle === "string" && line.aiTitle.trim()) state.aiTitle = line.aiTitle.trim();
+    return;
+  }
+
+  if (type === "custom-title") {
+    if (typeof line.customTitle === "string" && line.customTitle.trim()) {
+      state.customTitle = line.customTitle.trim();
     }
     return;
   }
